@@ -26,7 +26,6 @@ export function Chart({
       }, [history]);
 
       const price = data[data.length - 1].value;
-      const previousPrice = data[data.length - 2].value;
       const firstPrice = data[0].value;
 
       // Compare the latest price against the start of the chart.
