@@ -1,5 +1,4 @@
 node_modules/
 demovite/
-simon-db/
-dbconfig,json
+simon-websocket/
 dbconfig.json
