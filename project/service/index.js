@@ -1,23 +1,27 @@
+const http = require('http');
 const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const express = require('express');
 const uuid = require('uuid');
-const app = express();
 const DB = require('./database.js');
+const { createLiveServer } = require('./live.js');
+const {
+  INITIAL_CASH,
+  roundMoney,
+  createGame,
+  advanceMarket,
+  portfolioValue,
+  gameView,
+} = require('./market.js');
 
 const authCookieName = 'token';
-
-const ROUND_SECONDS = 20;
-const INITIAL_CASH = 1000;
-const STOCKS = [
-  { ticker: 'CHEM', name: 'CHEM STUFF', basePrice: 50 },
-  { ticker: 'DOT', name: 'DOT COMMS', basePrice: 50 },
-  { ticker: 'PAN', name: 'PAN INC.', basePrice: 50 },
-  { ticker: 'YUM', name: 'YUMMY FOODS', basePrice: 50 },
-];
+const GAME_LOOP_MS = 250;
 
 // The service port. In production the front-end code is statically hosted by the service on the same port.
 const port = process.env.PORT || 4000;
+
+const app = express();
+const httpServer = http.createServer(app);
 
 // JSON body parsing using built-in middleware
 app.use(express.json());
@@ -29,8 +33,26 @@ app.use(cookieParser());
 app.use(express.static('public'));
 
 // Router for service endpoints
-var apiRouter = express.Router();
+const apiRouter = express.Router();
 app.use(`/api`, apiRouter);
+
+// Groups that are in a lobby or mid-game live in memory, so the game loop,
+// trades, and joins all change the same object instead of overwriting each
+// other in the database. Every change is still saved to MongoDB.
+const liveGroups = new Map();
+const gameLoops = new Map();
+
+const live = createLiveServer(httpServer, {
+  authenticate: (token) => findUser('token', token),
+  openGroup: async (user, code) => {
+    const group = await findGroup(code);
+    if (!group) throw new Error('Group not found');
+    if (!group.players.includes(user.email)) throw new Error('You are not in this group');
+    return group;
+  },
+  snapshot,
+  getScores: publicScores,
+});
 
 apiRouter.post('/auth/create', async (req, res) => {
   const email = normalizeString(req.body.email);
@@ -42,7 +64,7 @@ apiRouter.post('/auth/create', async (req, res) => {
   }
 
   if (await findUser('email', email)) {
-    res.status(409).send({ msg: 'Existing user' });
+    res.status(409).send({ msg: 'An account with that email already exists' });
     return;
   }
 
@@ -63,7 +85,7 @@ apiRouter.post('/auth/login', async (req, res) => {
     return;
   }
 
-  res.status(401).send({ msg: 'Unauthorized' });
+  res.status(401).send({ msg: 'Wrong email or password' });
 });
 
 apiRouter.delete('/auth/logout', async (req, res) => {
@@ -87,16 +109,7 @@ apiRouter.post('/groups', verifyAuth, async (req, res) => {
     return;
   }
 
-  const group = {
-    id: uuid.v4(),
-    code: await createGroupCode(),
-    name,
-    host: req.user.email,
-    players: [req.user.email],
-    status: 'lobby',
-    createdAt: new Date().toISOString(),
-  };
-  await DB.addGroup(group);
+  const group = await addGroup({ name, host: req.user.email });
   res.status(201).send(publicGroup(group));
 });
 
@@ -118,17 +131,18 @@ apiRouter.get('/groups/:code', verifyAuth, async (req, res) => {
 apiRouter.post('/groups/:code/join', verifyAuth, async (req, res) => {
   const group = await findGroup(req.params.code);
   if (!group) {
-    res.status(404).send({ msg: 'Group not found' });
+    res.status(404).send({ msg: 'No group has that code' });
     return;
   }
-  if (group.status !== 'lobby') {
-    res.status(409).send({ msg: 'Game has already started' });
+  if (group.status !== 'lobby' && !group.players.includes(req.user.email)) {
+    res.status(409).send({ msg: 'That game has already started' });
     return;
   }
 
   if (!group.players.includes(req.user.email)) {
     group.players.push(req.user.email);
     await DB.updateGroup(group);
+    live.publishGroup(group);
   }
   res.send(publicGroup(group));
 });
@@ -144,15 +158,42 @@ apiRouter.post('/groups/:code/start', verifyAuth, async (req, res) => {
     return;
   }
   if (group.status !== 'lobby') {
-    res.status(409).send({ msg: 'Game has already started' });
+    res.status(409).send({ msg: 'The game has already started' });
     return;
   }
 
-  group.status = 'started';
-  group.startedAt = new Date().toISOString();
-  group.game = createGame(group);
-  await DB.updateGroup(group);
+  await startGroupGame(group);
   res.send(publicGroup(group));
+});
+
+// Leaving only changes a group while it is still in the lobby. Once a game has
+// started, players keep their spot so their scores still count.
+apiRouter.delete('/groups/:code/leave', verifyAuth, async (req, res) => {
+  const group = await findGroup(req.params.code);
+  if (!group) {
+    res.status(404).send({ msg: 'Group not found' });
+    return;
+  }
+
+  if (group.status === 'lobby') {
+    if (group.host === req.user.email) {
+      await DB.deleteGroup(group.id);
+      liveGroups.delete(group.code);
+      live.closeGroup(group.code, 'The host closed this group');
+    } else if (group.players.includes(req.user.email)) {
+      group.players = group.players.filter((email) => email !== req.user.email);
+      await DB.updateGroup(group);
+      live.publishGroup(group);
+    }
+  }
+  res.status(204).end();
+});
+
+// Create a one-player game and start it right away.
+apiRouter.post('/games/solo', verifyAuth, async (req, res) => {
+  const group = await addGroup({ name: 'Solo game', host: req.user.email, solo: true });
+  await startGroupGame(group);
+  res.status(201).send(publicGroup(group));
 });
 
 apiRouter.get('/games/:code', verifyAuth, async (req, res) => {
@@ -161,7 +202,7 @@ apiRouter.get('/games/:code', verifyAuth, async (req, res) => {
     res.status(404).send({ msg: 'Game not found' });
     return;
   }
-  res.send(await gameState(group, req.user.email));
+  res.send(snapshot(group, req.user.email));
 });
 
 apiRouter.post('/games/:code/trade', verifyAuth, async (req, res) => {
@@ -171,11 +212,18 @@ apiRouter.post('/games/:code/trade', verifyAuth, async (req, res) => {
     return;
   }
 
-  await updateGame(group);
-  if (group.status !== 'started') {
+  const now = Date.now();
+  if (group.status !== 'started' || now >= group.game.endsAt) {
     res.status(409).send({ msg: 'The game is over' });
     return;
   }
+  if (now < group.game.startedAt) {
+    res.status(409).send({ msg: 'The market has not opened yet' });
+    return;
+  }
+
+  // Trade at the current price, not the price from a second ago.
+  advanceMarket(group.game, now);
 
   const ticker = normalizeString(req.body.ticker).toUpperCase();
   const quantity = Number(req.body.quantity);
@@ -183,15 +231,15 @@ apiRouter.post('/games/:code/trade', verifyAuth, async (req, res) => {
   const stock = group.game.prices[ticker];
   const portfolio = group.game.portfolios[req.user.email];
 
-  if (!stock || !Number.isInteger(quantity) || quantity < 1 || (action !== 'buy' && action !== 'sell')) {
+  if (!stock || !portfolio || !Number.isInteger(quantity) || quantity < 1 || (action !== 'buy' && action !== 'sell')) {
     res.status(400).send({ msg: 'Invalid trade' });
     return;
   }
 
   if (action === 'buy') {
-    const cost = quantity * stock.price;
+    const cost = roundMoney(quantity * stock.price);
     if (cost > portfolio.cash) {
-      res.status(400).send({ msg: 'Not enough cash' });
+      res.status(400).send({ msg: 'Not enough cash for that trade' });
       return;
     }
     const holding = portfolio.holdings[ticker] || { shares: 0, averageCost: 0 };
@@ -200,40 +248,26 @@ apiRouter.post('/games/:code/trade', verifyAuth, async (req, res) => {
       shares,
       averageCost: (holding.shares * holding.averageCost + cost) / shares,
     };
-    portfolio.cash -= cost;
+    portfolio.cash = roundMoney(portfolio.cash - cost);
   } else {
     const holding = portfolio.holdings[ticker];
     if (!holding || quantity > holding.shares) {
-      res.status(400).send({ msg: 'Not enough shares' });
+      res.status(400).send({ msg: 'You do not own that many shares' });
       return;
     }
     holding.shares -= quantity;
-    portfolio.cash += quantity * stock.price;
+    portfolio.cash = roundMoney(portfolio.cash + quantity * stock.price);
     if (holding.shares === 0) delete portfolio.holdings[ticker];
   }
 
   await DB.updateGroup(group);
-  res.send(await gameState(group, req.user.email));
+  live.publishGroup(group);
+  res.send(snapshot(group, req.user.email));
 });
 
-apiRouter.get('/scores', verifyAuth, async (_req, res) => {
-  res.send(await DB.getHighScores());
-});
-
-apiRouter.delete('/groups/:code/leave', verifyAuth, async (req, res) => {
-  const group = await findGroup(req.params.code);
-  if (!group) {
-    res.status(404).send({ msg: 'Group not found' });
-    return;
-  }
-
-  if (group.host === req.user.email) {
-    await DB.deleteGroup(group.id);
-  } else {
-    group.players = group.players.filter((email) => email !== req.user.email);
-    await DB.updateGroup(group);
-  }
-  res.status(204).end();
+// High scores are public and only show display names, never emails.
+apiRouter.get('/scores', async (_req, res) => {
+  res.send(await publicScores());
 });
 
 // Middleware to verify that the user is authorized to call an endpoint.
@@ -243,12 +277,16 @@ async function verifyAuth(req, res, next) {
     req.user = user;
     next();
   } else {
-    res.status(401).send({ msg: 'Unauthorized' });
+    res.status(401).send({ msg: 'Please log in first' });
   }
 }
 
 function normalizeString(value) {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function displayName(email) {
+  return String(email).split('@')[0];
 }
 
 async function createGroupCode() {
@@ -261,8 +299,93 @@ async function createGroupCode() {
   return code;
 }
 
-function findGroup(code) {
-  return DB.getGroup(normalizeString(code).toUpperCase());
+async function addGroup({ name, host, solo = false }) {
+  const group = {
+    id: uuid.v4(),
+    code: await createGroupCode(),
+    name,
+    host,
+    players: [host],
+    status: 'lobby',
+    solo,
+    createdAt: new Date().toISOString(),
+  };
+  await DB.addGroup(group);
+  liveGroups.set(group.code, group);
+  return group;
+}
+
+async function findGroup(code) {
+  const key = normalizeString(code).toUpperCase();
+  if (!key) return null;
+  if (liveGroups.has(key)) return liveGroups.get(key);
+
+  const group = await DB.getGroup(key);
+  // Another request may have loaded it while we waited.
+  if (liveGroups.has(key)) return liveGroups.get(key);
+  if (group && group.status !== 'finished') {
+    liveGroups.set(key, group);
+    ensureGameLoop(group);
+  }
+  return group;
+}
+
+async function startGroupGame(group) {
+  group.status = 'started';
+  group.startedAt = new Date().toISOString();
+  group.game = createGame(group.players);
+  await DB.updateGroup(group);
+  ensureGameLoop(group);
+  live.publishGroup(group);
+}
+
+// Each running game has a loop that advances prices, pushes updates to every
+// player, and records scores when the round ends.
+function ensureGameLoop(group) {
+  if (group.status !== 'started' || !group.game || gameLoops.has(group.code)) return;
+
+  let lastSecond = null;
+  let busy = false;
+  const intervalId = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const now = Date.now();
+      const changed = advanceMarket(group.game, now);
+
+      if (now >= group.game.endsAt) {
+        clearInterval(intervalId);
+        gameLoops.delete(group.code);
+        await finishGame(group);
+        return;
+      }
+
+      const second = Math.ceil((group.game.endsAt - now) / 1000);
+      if (changed) await DB.updateGroup(group);
+      if (changed || second !== lastSecond) {
+        lastSecond = second;
+        live.publishGroup(group);
+      }
+    } catch (error) {
+      console.error(`Game loop failed for ${group.code}: ${error.message}`);
+    } finally {
+      busy = false;
+    }
+  }, GAME_LOOP_MS);
+  gameLoops.set(group.code, intervalId);
+}
+
+async function finishGame(group) {
+  group.status = 'finished';
+  group.finishedAt = new Date().toISOString();
+  await DB.updateGroup(group);
+  live.publishGroup(group);
+  liveGroups.delete(group.code);
+
+  for (const email of group.players) {
+    await recordScore(group, email);
+  }
+  live.publishScores(await publicScores());
 }
 
 function publicGroup(group) {
@@ -273,95 +396,43 @@ function publicGroup(group) {
     host: group.host,
     players: [...group.players],
     status: group.status,
+    solo: Boolean(group.solo),
     createdAt: group.createdAt,
     ...(group.startedAt ? { startedAt: group.startedAt } : {}),
     ...(group.game ? { gameEndsAt: group.game.endsAt } : {}),
   };
 }
 
-function createGame(group) {
-  const now = Date.now();
-  const portfolios = {};
-  for (const email of group.players) {
-    portfolios[email] = { cash: INITIAL_CASH, holdings: {} };
-  }
-  return {
-    startedAt: now,
-    endsAt: now + ROUND_SECONDS * 1000,
-    tick: 0,
-    prices: Object.fromEntries(STOCKS.map((stock) => [
-      stock.ticker,
-      { price: stock.basePrice, history: [stock.basePrice] },
-    ])),
-    portfolios,
-  };
-}
-
-async function updateGame(group) {
-  const game = group.game;
-  const nextTick = Math.min(
-    Math.floor((Date.now() - game.startedAt) / 1000),
-    ROUND_SECONDS,
-  );
-  while (game.tick < nextTick) {
-    game.tick += 1;
-    for (const stock of STOCKS) {
-      const current = game.prices[stock.ticker];
-      const movement = Math.sin(game.tick * 0.8 + stock.basePrice) * 0.04;
-      current.price = Math.max(0.01, Number((current.price * (1 + movement)).toFixed(2)));
-      current.history.push(current.price);
-    }
-  }
-  if (Date.now() >= game.endsAt && group.status === 'started') {
-    group.status = 'finished';
-    for (const email of group.players) {
-      await recordScore(group, email);
-    }
-  }
-  return game;
-}
-
-function portfolioValue(portfolio, prices) {
-  return Object.entries(portfolio.holdings).reduce(
-    (total, [ticker, holding]) => total + holding.shares * prices[ticker].price,
-    portfolio.cash,
-  );
+// Everything one player needs to draw the lobby or the game.
+function snapshot(group, email) {
+  return { you: email, group: publicGroup(group), game: gameView(group, email) };
 }
 
 async function recordScore(group, email) {
-  if (await DB.scoreExists(group.id, email)) return;
   const portfolio = group.game.portfolios[email];
+  if (!portfolio || await DB.scoreExists(group.id, email)) return;
   await DB.addScore({
     email,
-    score: Number(portfolioValue(portfolio, group.game.prices).toFixed(2)),
+    score: roundMoney(portfolioValue(portfolio, group.game.prices)),
+    startingCash: INITIAL_CASH,
     groupId: group.id,
+    groupName: group.name,
+    solo: Boolean(group.solo),
+    players: group.players.length,
     date: new Date().toISOString(),
   });
 }
 
-async function gameState(group, email) {
-  await updateGame(group);
-  await DB.updateGroup(group);
-  const game = group.game;
-  const prices = Object.fromEntries(
-    Object.entries(game.prices).map(([ticker, value]) => [
-      ticker,
-      { price: value.price, history: value.history.slice(-30) },
-    ]),
-  );
-  const leaderboard = group.players.map((player) => ({
-    email: player,
-    score: Number(portfolioValue(game.portfolios[player], game.prices).toFixed(2)),
-  })).sort((a, b) => b.score - a.score);
-  return {
-    group: publicGroup(group),
-    playerEmail: email,
-    status: group.status,
-    prices,
-    portfolio: game.portfolios[email],
-    leaderboard,
-    remainingSeconds: Math.max(0, Math.ceil((game.endsAt - Date.now()) / 1000)),
-  };
+async function publicScores() {
+  const scores = await DB.getHighScores();
+  return scores.map((entry) => ({
+    id: String(entry._id),
+    name: displayName(entry.email),
+    score: entry.score,
+    change: roundMoney(entry.score - (entry.startingCash ?? INITIAL_CASH)),
+    solo: Boolean(entry.solo),
+    date: entry.date,
+  }));
 }
 
 async function createUser(email, password) {
@@ -393,7 +464,8 @@ function setAuthCookie(res, authToken) {
 
 // Keep API errors JSON-shaped, as in the Simon service.
 app.use((err, _req, res, _next) => {
-  res.status(500).send({ type: err.name, message: err.message });
+  console.error(err);
+  res.status(500).send({ msg: 'Something went wrong on the server' });
 });
 
 app.use((_req, res) => {
@@ -401,8 +473,13 @@ app.use((_req, res) => {
 });
 
 DB.connect()
-  .then(() => {
-    app.listen(port, () => {
+  .then(async () => {
+    // Resume any games that were running when the server last stopped.
+    for (const group of await DB.getGroupsByStatus('started')) {
+      liveGroups.set(group.code, group);
+      ensureGameLoop(group);
+    }
+    httpServer.listen(port, () => {
       console.log(`Listening on port ${port}`);
     });
   })

@@ -58,6 +58,10 @@ function getGroups() {
   return databaseOperation('get groups', () => groupCollection.find({}).toArray());
 }
 
+function getGroupsByStatus(status) {
+  return databaseOperation('get groups by status', () => groupCollection.find({ status }).toArray());
+}
+
 async function addGroup(group) {
   await databaseOperation('add group', () => groupCollection.insertOne(group));
 }
@@ -94,6 +98,7 @@ module.exports = {
   updateUserRemoveAuth,
   getGroup,
   getGroups,
+  getGroupsByStatus,
   addGroup,
   updateGroup,
   deleteGroup,
