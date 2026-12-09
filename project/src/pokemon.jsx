@@ -73,14 +73,15 @@ export function PokemonOfTheDay() {
       }
 
       return (
-            <div className="pokemon-of-the-day" onMouseEnter={playCry}>
-                  <img src={pokemon.sprite} alt={pokemon.name} />
-
+            <div
+                  className="pokemon-of-the-day"
+                  onMouseEnter={playCry}
+                  title={`Pokémon of the day: ${pokemon.name}`}
+            >
+                  <img src={pokemon.sprite} alt="" />
                   <div className="pokemon-info">
+                        <span className="pokemon-label">Pokémon of the day</span>
                         <span className="pokemon-name">{pokemon.name}</span>
-                        <span className="pokemon-label">
-                              Pokemon of the day: {pokemon.name}
-                        </span>
                   </div>
             </div>
       );

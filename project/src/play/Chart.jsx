@@ -1,98 +1,86 @@
-
 import { useMemo, useState } from "react";
-import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, ReferenceLine, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { formatMoney, formatSigned, toneOf } from "../api";
 import "./Chart.css";
 
-const presets = [1, 10, 25];
+const QUANTITIES = [1, 10, 25, "max"];
+const UP_COLOR = "#22c55e";
+const DOWN_COLOR = "#f05252";
 
 export function Chart({
       ticker,
       name,
-      history = [50],
+      history = [],
+      totalTicks = 20,
       shares = 0,
       averageCost = 0,
       cash = 0,
       isActive = true,
-      maxBuy = Infinity,
-      maxSell = shares,
-      onBuy,
-      onSell,
+      pending = false,
+      onTrade,
 }) {
       const [quantity, setQuantity] = useState(1);
 
-      const data = useMemo(() => {
-            const values = Array.isArray(history) && history.length > 0 ? history : [50];
-            return values.map((value, index) => ({ index, value }));
-      }, [history]);
+      const data = useMemo(
+            () => (history.length > 0 ? history : [0]).map((value, index) => ({ index, value })),
+            [history],
+      );
 
       const price = data[data.length - 1].value;
+      const previousPrice = data.length > 1 ? data[data.length - 2].value : price;
       const firstPrice = data[0].value;
 
-      // Compare the latest price against the start of the chart.
-      const change = ((price - firstPrice) / firstPrice) * 100;
-      const positive = price >= firstPrice;
-      const color = positive ? "#9d9a35" : "#d34f45";
+      // Change since the start of the round.
+      const change = firstPrice ? ((price - firstPrice) / firstPrice) * 100 : 0;
+      const up = price >= firstPrice;
+      const color = up ? UP_COLOR : DOWN_COLOR;
+      const tickDirection = toneOf(price - previousPrice);
 
       const profit = shares * (price - averageCost);
-      const affordableShares = Math.floor(cash / price);
-      const canBuy = isActive ? Math.min(maxBuy, affordableShares) : 0;
-      const canSell = isActive ? Math.min(maxSell, shares) : 0;
-
-      function buy(amount) {
-            const actualAmount = amount === "max" ? canBuy : Math.min(amount, canBuy);
-            if (actualAmount > 0) onBuy?.(ticker, actualAmount);
-      }
-
-      function sell(amount) {
-            const actualAmount = amount === "max" ? canSell : Math.min(amount, canSell);
-            if (actualAmount > 0) onSell?.(ticker, actualAmount);
-      }
+      const affordable = price > 0 ? Math.floor(cash / price) : 0;
+      const buyCount = !isActive ? 0 : quantity === "max" ? affordable : Math.min(quantity, affordable);
+      const sellCount = !isActive ? 0 : quantity === "max" ? shares : Math.min(quantity, shares);
 
       return (
-            <article className="stock-card">
-                  <h3 className="stock-name">{name ?? ticker}</h3>
-
-                  <div className="stock-quote">
-                        <span className={positive ? "positive" : "negative"}>
-                              ${price.toFixed(2)}
+            <article className={`stock-card ${up ? "is-up" : "is-down"}`} aria-label={`${name} (${ticker})`}>
+                  <header className="stock-head">
+                        <div>
+                              <h3 className="stock-ticker">{ticker}</h3>
+                              <p className="stock-name">{name}</p>
+                        </div>
+                        <span className={`change-pill ${up ? "up" : "down"}`}>
+                              {up ? "▲" : "▼"} {Math.abs(change).toFixed(2)}%
                         </span>
-                        <span className={positive ? "positive" : "negative"}>
-                              {positive ? "▲" : "▼"}{" "}
-                              {Math.abs(change).toFixed(2)}%
-                        </span>
-                  </div>
+                  </header>
 
-                  <div className="stock-profit">
-                        <strong>◆ PROFIT</strong>
-                        <span className={profit >= 0 ? "positive" : "negative"}>
-                              {profit < 0 ? "-$" : "$"}
-                              {Math.abs(profit).toFixed(2)}
-                        </span>
-                  </div>
+                  {/* The key re-mounts the price on every tick so it flashes. */}
+                  <p key={data.length} className={`stock-price tick-${tickDirection}`}>
+                        {formatMoney(price)}
+                  </p>
 
-                  <div className="stock-chart">
+                  <div className="stock-chart" aria-hidden="true">
                         <ResponsiveContainer width="100%" height="100%">
-                              <AreaChart
-                                    data={data}
-                                    margin={{
-                                          top: 3,
-                                          right: 0,
-                                          bottom: 0,
-                                          left: 0,
-                                    }}
-                              >
-                                    <XAxis dataKey="index" hide />
-                                    <YAxis
-                                          domain={["dataMin", "dataMax"]}
+                              <AreaChart data={data} margin={{ top: 4, right: 0, bottom: 4, left: 0 }}>
+                                    <defs>
+                                          <linearGradient id={`fill-${ticker}`} x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="0%" stopColor={color} stopOpacity={0.35} />
+                                                <stop offset="100%" stopColor={color} stopOpacity={0} />
+                                          </linearGradient>
+                                    </defs>
+                                    <XAxis
+                                          dataKey="index"
+                                          type="number"
+                                          domain={[0, Math.max(totalTicks, data.length - 1)]}
                                           hide
                                     />
+                                    <YAxis domain={["dataMin", "dataMax"]} hide />
+                                    <ReferenceLine y={firstPrice} stroke="#4b5d55" strokeDasharray="3 3" />
                                     <Area
                                           type="monotone"
                                           dataKey="value"
                                           stroke={color}
-                                          fill={color}
-                                          fillOpacity={0.85}
-                                          strokeWidth={1.5}
+                                          strokeWidth={2}
+                                          fill={`url(#fill-${ticker})`}
                                           isAnimationActive={false}
                                           dot={false}
                                     />
@@ -100,45 +88,52 @@ export function Chart({
                         </ResponsiveContainer>
                   </div>
 
-                  <div className="stock-holdings">
-                        <span>shares:</span>
-                        <strong>{shares}</strong>
+                  <div className="stock-position">
+                        {shares > 0 ? (
+                              <>
+                                    <span>
+                                          <strong>{shares}</strong> {shares === 1 ? "share" : "shares"}
+                                          <span className="muted"> · avg {formatMoney(averageCost)}</span>
+                                    </span>
+                                    <span className={`position-profit ${toneOf(profit)}`}>{formatSigned(profit)}</span>
+                              </>
+                        ) : (
+                              <span className="muted">No shares yet</span>
+                        )}
                   </div>
 
-                  <div className="stock-actions">
-                        <button
-                              className="stock-button"
-                              disabled={canSell < 1}
-                              onClick={() => sell(quantity)}
-                        >
-                              sell
-                        </button>
-                        <button
-                              className="stock-button"
-                              disabled={canBuy < 1}
-                              onClick={() => buy(quantity)}
-                        >
-                              buy
-                        </button>
-                  </div>
-
-                  <div className="stock-quantities">
-                        {presets.map((amount) => (
+                  <div className="qty-picker" role="group" aria-label={`How many ${ticker} shares`}>
+                        {QUANTITIES.map((amount) => (
                               <button
                                     key={amount}
-                                    className={
-                                          quantity === amount ? "selected" : ""
-                                    }
+                                    type="button"
+                                    className="qty"
+                                    aria-pressed={quantity === amount}
                                     onClick={() => setQuantity(amount)}
                               >
-                                    {amount}
+                                    {amount === "max" ? "Max" : amount}
                               </button>
                         ))}
+                  </div>
+
+                  <div className="trade-buttons">
                         <button
-                              className={quantity === "max" ? "selected" : ""}
-                              onClick={() => setQuantity("max")}
+                              type="button"
+                              className="btn btn-sell"
+                              disabled={sellCount < 1 || pending}
+                              onClick={() => onTrade?.(ticker, sellCount, "sell")}
                         >
-                              MAX
+                              <span>Sell{sellCount > 0 ? ` ${sellCount}` : ""}</span>
+                              <small>{sellCount > 0 ? formatMoney(sellCount * price) : "—"}</small>
+                        </button>
+                        <button
+                              type="button"
+                              className="btn btn-buy"
+                              disabled={buyCount < 1 || pending}
+                              onClick={() => onTrade?.(ticker, buyCount, "buy")}
+                        >
+                              <span>Buy{buyCount > 0 ? ` ${buyCount}` : ""}</span>
+                              <small>{buyCount > 0 ? formatMoney(buyCount * price) : "—"}</small>
                         </button>
                   </div>
             </article>

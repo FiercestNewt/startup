@@ -1,44 +1,56 @@
-import React from 'react';
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { BrowserRouter, Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { Login } from './login/login';
 import { Play } from './play/play';
 import { Scores } from './scores/scores';
 import { About } from './about/about';
+import { PokemonOfTheDay } from './pokemon';
+import { activeGroup, displayName, requestApi } from './api';
+import { Avatar, EmptyState } from './ui';
 import './app.css';
-import {PokemonOfTheDay} from './pokemon';
 
-function Layout({ children }) {
+function Layout({ user, onLogout, children }) {
+  const navigate = useNavigate();
+
+  async function logout() {
+    await onLogout();
+    navigate('/');
+  }
+
   return (
     <>
       <header className="site-header">
-        <div className="header-content">
-          <h1>Grow ur Stonks</h1>
+        <div className="header-inner">
+          <Link to="/" className="brand">
+            <img src="/trophy.png" alt="" width="32" height="32" />
+            <span>Grow ur <span className="accent">Stonks</span></span>
+          </Link>
 
-          <nav>
-            <menu>
-              <li>
-                <NavLink to="/">Home</NavLink>
-              </li>
-              <li>
-                <NavLink to="/play">Play</NavLink>
-              </li>
-              <li>
-                <NavLink to="/scores">Scores</NavLink>
-              </li>
-              <li>
-                <NavLink to="/about">About</NavLink>
-              </li>
+          <nav aria-label="Main">
+            <menu className="main-nav">
+              <li><NavLink to="/" end>Home</NavLink></li>
+              <li><NavLink to="/play">Play</NavLink></li>
+              <li><NavLink to="/scores">Scores</NavLink></li>
+              <li><NavLink to="/about">About</NavLink></li>
             </menu>
           </nav>
 
-          <PokemonOfTheDay />
+          <div className="header-right">
+            <PokemonOfTheDay />
+            {user && (
+              <div className="user-chip">
+                <Avatar email={user.email} />
+                <span className="user-name">{displayName(user.email)}</span>
+                <button type="button" className="btn btn-ghost btn-small" onClick={logout}>Log out</button>
+              </div>
+            )}
+          </div>
         </div>
-
-        <hr />
       </header>
+
       {children}
-      <footer>
-        <hr />
+
+      <footer className="site-footer">
         <span>© 2026 Ethan Geslison</span>
         <a href="https://github.com/fiercestnewt/startup">GitHub</a>
       </footer>
@@ -47,17 +59,43 @@ function Layout({ children }) {
 }
 
 function NotFound() {
-  return <main><h1>404: Page not found</h1></main>;
+  return (
+    <main className="page page-center">
+      <EmptyState icon="🧭" title="Page not found" actions={<Link className="btn btn-primary" to="/">Go home</Link>}>
+        That page doesn't exist.
+      </EmptyState>
+    </main>
+  );
 }
 
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  useEffect(() => {
+    requestApi('/auth/me')
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  async function logout() {
+    try {
+      await requestApi('/auth/logout', { method: 'DELETE' });
+    } catch {
+      // Logging out locally is still the right thing to do.
+    }
+    activeGroup.clear();
+    setUser(null);
+  }
+
   return (
     <BrowserRouter>
-      <Layout>
+      <Layout user={user} onLogout={logout}>
         <Routes>
-          <Route path="/" element={<Login />} />
-          <Route path="/play" element={<Play />} />
-          <Route path="/scores" element={<Scores />} />
+          <Route path="/" element={<Login user={user} setUser={setUser} authChecked={authChecked} />} />
+          <Route path="/play" element={<Play user={user} authChecked={authChecked} />} />
+          <Route path="/scores" element={<Scores user={user} />} />
           <Route path="/about" element={<About />} />
           <Route path="*" element={<NotFound />} />
         </Routes>

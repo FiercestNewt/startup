@@ -1,129 +1,120 @@
-
 .stock-card {
-  box-sizing: border-box;
-  width: 226px;
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
   min-width: 0;
-  min-height: 405px;
-  padding: 30px 16px 18px;
-  border: 1px dashed #5a5847;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  color: #38382e;
-  font-family: Arial, sans-serif;
+  padding: 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transition: border-color .3s;
 }
 
-.stock-name {
-  margin: 6px 0 35px;
-  text-align: center;
-  font-size: 18px;
-  font-weight: 800;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
+.stock-card.is-up:hover { border-color: rgb(34 197 94 / 45%); }
+.stock-card.is-down:hover { border-color: rgb(240 82 82 / 45%); }
 
-.stock-quote {
+.stock-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  font-family: monospace;
-  font-size: 15px;
+  gap: .5rem;
+}
+
+.stock-ticker { font-family: var(--mono); font-size: 1.15rem; letter-spacing: .04em; }
+.stock-name { color: var(--muted); font-size: .9rem; }
+
+.change-pill {
+  padding: .2rem .55rem;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: .82rem;
+  font-weight: 700;
   white-space: nowrap;
 }
 
-.positive {
-  color: #a09c37;
+.change-pill.up { color: var(--up); background: var(--accent-soft); }
+.change-pill.down { color: var(--down); background: var(--down-soft); }
+
+.stock-price {
+  align-self: flex-start;
+  margin: 0 -.3rem;
+  padding: 0 .3rem;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 1.85rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
 
-.negative {
-  color: #d64e45;
-}
+.stock-price.tick-up { animation: flash-up .8s ease-out; }
+.stock-price.tick-down { animation: flash-down .8s ease-out; }
 
-.stock-profit {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin-top: 32px;
-}
-
-.stock-profit strong {
-  font-size: 16px;
-}
-
-.stock-profit span {
-  font-family: monospace;
-  font-size: 23px;
-  letter-spacing: 2px;
-}
+@keyframes flash-up { from { color: var(--up); background: rgb(34 197 94 / 25%); } }
+@keyframes flash-down { from { color: var(--down); background: rgb(240 82 82 / 25%); } }
 
 .stock-chart {
   width: 100%;
-  height: 42px;
-  margin-top: 24px;
+  height: 96px;
 }
 
-.stock-holdings {
+.stock-position {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  margin-top: -35px;
-  margin-bottom: 29px;
-  font-size: 14px;
-  line-height: 20px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem;
+  min-height: 1.5rem;
+  font-size: .92rem;
 }
 
-.stock-actions {
+.position-profit { font-family: var(--mono); font-weight: 700; }
+
+.qty-picker {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: .25rem;
+  padding: .25rem;
+  border-radius: var(--radius-small);
+  background: var(--bg);
+}
+
+.qty {
+  padding: .4rem 0;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.qty:hover { color: var(--text); }
+.qty[aria-pressed="true"] { color: var(--text); background: var(--surface-3); }
+
+.trade-buttons {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 27px;
-  margin: 0 7px;
+  gap: .5rem;
 }
 
-.stock-button {
-  min-width: 0;
-  padding: 9px 5px;
-  border: 2px solid #414238;
-  background: transparent;
-  box-shadow: 5px 5px 0 #414238;
-  color: #38382e;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
+.trade-buttons .btn {
+  flex-direction: column;
+  gap: 0;
+  padding: .55rem .5rem;
+  line-height: 1.2;
 }
 
-.stock-button:hover:not(:disabled) {
-  background: #d9d8b7;
+.trade-buttons small {
+  font-family: var(--mono);
+  font-size: .78rem;
+  font-weight: 500;
+  opacity: .85;
 }
 
-.stock-button:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow: 3px 3px 0 #414238;
-}
+.btn-buy { color: #04170c; background: var(--up); }
+.btn-buy:hover:not(:disabled) { background: #4ade80; }
 
-.stock-button:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.stock-quantities {
-  display: flex;
-  justify-content: space-between;
-  gap: 5px;
-  margin-top: 26px;
-}
-
-.stock-quantities button {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: #38382e;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.stock-quantities button.selected {
-  font-weight: 800;
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
+.btn-sell { color: var(--text); background: var(--surface-3); border-color: var(--border-strong); }
+.btn-sell:hover:not(:disabled) { border-color: var(--down); color: #fecaca; }
