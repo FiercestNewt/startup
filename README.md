@@ -22,23 +22,48 @@ Create a production build with `npm run build` and preview it with `npm run prev
 Start the backend from `project/service` with `npm start`. The service stores users,
 groups, game state, and scores in MongoDB.
 
-Authenticated group endpoints are:
+Authenticated endpoints are:
 
 * `POST /api/groups` with `{ "name": "..." }` to create a group.
 * `GET /api/groups` or `GET /api/groups/:code` to view groups.
 * `POST /api/groups/:code/join` to join a group using its six-letter code.
 * `POST /api/groups/:code/start` for the host to start the game.
-* `DELETE /api/groups/:code/leave` to leave a group. The host deleting their membership
-  removes the group.
+* `DELETE /api/groups/:code/leave` to leave a group while it is still in the lobby. If the
+  host leaves, the group is closed for everyone.
+* `POST /api/games/solo` to create and start a one-player game.
 * `GET /api/games/:code` to retrieve server-controlled prices, timing, portfolios, and
   the live leaderboard.
 * `POST /api/games/:code/trade` with `{ "ticker": "CHEM", "quantity": 1, "action": "buy" }`
   to make a server-validated trade.
-* `GET /api/scores` to retrieve the top ten completed scores.
 
-The server controls the twenty-second round clock and stock prices. Final scores value
-both cash and the current market value of unsold shares, so players do not need to sell
-everything before the round ends.
+`GET /api/scores` is public and returns the top ten completed scores with display names
+(the part of the email before the `@`) instead of email addresses.
+
+The server controls a three-second countdown, the twenty-second round clock, and stock
+prices. Each stock has its own volatility and a random trend for each game, and surprise
+"news" can make any stock jump or crash. Final scores value both cash and the current
+market value of unsold shares, so players do not need to sell everything before the
+round ends.
+
+### WebSocket
+
+The browser connects to `/ws` and the server pushes every change, so nothing polls.
+The connection is authenticated with the same `token` cookie as the HTTP endpoints.
+
+| Client sends | Server responds with |
+| --- | --- |
+| `{ "type": "subscribe-group", "code": "ABCDEF" }` | `state` messages for that group's lobby and game |
+| `{ "type": "unsubscribe-group" }` | nothing |
+| `{ "type": "subscribe-scores" }` | `scores` messages whenever a game ends |
+
+* `{ "type": "state", "you", "group", "game" }` is sent when someone joins or leaves the
+  lobby, when the game starts, every second of the countdown and round, after every trade,
+  and once more when the round ends. Each player gets their own copy with their portfolio.
+* `{ "type": "closed", "code", "msg" }` is sent when the host closes the group.
+* `{ "type": "scores", "scores" }` is sent to the scores page as soon as a game finishes.
+
+The client reconnects automatically and re-subscribes, and the server answers every
+subscription with the current state, so a dropped connection recovers on its own.
 
 > [!NOTE]
 > I will be editing this during the course to reflect my progress
